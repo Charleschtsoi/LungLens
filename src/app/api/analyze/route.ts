@@ -3,43 +3,45 @@ import { normalizeSuccessPayload } from "@/lib/analyze-bff-normalize";
 import {
   BACKEND_ANALYZE_TIMEOUT_MS,
   backendApiKey,
-  backendBaseUrl as resolveBackendBaseUrl,
+  backendBaseUrl,
   backendEndpoint,
   fetchBackendWithTimeout,
+  parseJsonBody,
 } from "@/lib/backend-bff-server";
+import { validateOptionalQuestionnaireField } from "@/lib/bff-schemas";
+import {
+  analyzeRateLimiter,
+  extractClientIp,
+  validateUploadedImage,
+} from "@/lib/bff-security";
 
 /** Legacy sync proxy; primary flow uses `/api/analyze/jobs` polling. */
 export const maxDuration = 300;
 
-type JsonRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-async function parseJsonBody(res: Response): Promise<JsonRecord | null> {
-  const text = await res.text();
-  if (!text) return null;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Proxies multipart `POST /api/v1/analyze` to the Python backend.
- *
- * **`Invalid response from backend API.`** (502) when:
- * - Response body is empty, non-JSON, or JSON that isn’t an object (`parseJsonBody`).
- * - HTTP 200 but `normalizeSuccessPayload` fails (unexpected — heatmaps fall back to a 1×1 placeholder if all sources are empty).
- *
- * There is **no Zod** here; validation is manual. Browser `analyzeImageFile` (`src/lib/api.ts`) may return
- * **`Invalid ML server payload.`** when **predictions** (three finding scores) or **gradcam** fail `isPredictionMap` /
- * `isValidGradcam` after proxy normalization.
+ * Applies per-IP rate limiting, server-side image magic-byte/size validation,
+ * and optional questionnaire JSON object validation before forwarding.
  */
 export async function POST(req: Request) {
-  const base = resolveBackendBaseUrl();
+  const rateLimit = analyzeRateLimiter.check(extractClientIp(req));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Too many analysis requests. Please wait a moment and try again.",
+        error_code: "invalid_request",
+        stage: "pipeline",
+        retryable: true,
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      },
+    );
+  }
+
+  const base = backendBaseUrl();
   const apiKey = backendApiKey();
 
   if (!base) {
@@ -54,7 +56,6 @@ export async function POST(req: Request) {
       { status: 500 },
     );
   }
-
 
   try {
     const incoming = await req.formData();
@@ -74,11 +75,38 @@ export async function POST(req: Request) {
       );
     }
 
+    const imageCheck = await validateUploadedImage(image);
+    if (!imageCheck.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: imageCheck.error,
+          error_code: imageCheck.errorCode,
+          stage: "pipeline",
+          retryable: false,
+        },
+        { status: imageCheck.status },
+      );
+    }
+
+    const questionnaireCheck = validateOptionalQuestionnaireField(questionnaire);
+    if (!questionnaireCheck.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: questionnaireCheck.error,
+          error_code: "invalid_request",
+          stage: "pipeline",
+          retryable: false,
+        },
+        { status: 400 },
+      );
+    }
+
     const forward = new FormData();
     forward.append("image", image, image.name);
-    const questionnaireRaw = typeof questionnaire === "string" ? questionnaire : null;
-    if (questionnaireRaw?.trim()) {
-      forward.append("questionnaire", questionnaireRaw);
+    if (questionnaireCheck.serialized) {
+      forward.append("questionnaire", questionnaireCheck.serialized);
     }
     const geminiKey = incoming.get("gemini_api_key");
     if (typeof geminiKey === "string" && geminiKey.trim()) {

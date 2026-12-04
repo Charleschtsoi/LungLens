@@ -21,8 +21,19 @@ dist
 *.h5
 *.pkl
 
-# Debug
+# Debug & IDE
 npm-debug.log*
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
+.cursor/
+.cursorrules
+
+# Tests & coverage
+coverage/
+playwright-report/
+test-results/
+
+# Python
+__pycache__/
+*.pyc

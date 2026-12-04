@@ -6,7 +6,7 @@ import Image from "next/image";
 import { useAppMotion } from "@/lib/app-motion";
 import { useRouter } from "next/navigation";
 import { useDropzone, type FileRejection } from "react-dropzone";
-import { FileImage, Upload } from "lucide-react";
+import { FileImage, Loader2, Sparkles, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { analyzeImageFile } from "@/lib/api";
 import { warmBackend } from "@/lib/backend-warmup";
@@ -29,8 +29,29 @@ const ACCEPT = {
   "image/webp": [".webp"],
 } as const;
 
+const SAMPLE_SCANS = [
+  {
+    id: "normal" as const,
+    testId: "sample-cxr-normal",
+    path: "/samples/sample-normal-cxr.jpg",
+    filename: "sample-normal-cxr.jpg",
+    labelKey: "upload.sample.normal",
+  },
+  {
+    id: "pneumonia" as const,
+    testId: "sample-cxr-pneumonia",
+    path: "/samples/sample-pneumonia-cxr.jpg",
+    filename: "sample-pneumonia-cxr.jpg",
+    labelKey: "upload.sample.pneumonia",
+  },
+] as const;
+
 function isPreviewableImage(file: File): boolean {
-  return file.type.startsWith("image/") && (file.type === "image/jpeg" || file.type === "image/png");
+  return (
+    file.type === "image/jpeg" ||
+    file.type === "image/png" ||
+    file.type === "image/webp"
+  );
 }
 
 function formatRejections(rejections: FileRejection[], t: (k: string) => string): string {
@@ -47,6 +68,7 @@ export function ImageUploader() {
   const { t } = useI18n();
   const { reduced } = useAppMotion();
   const [rejectError, setRejectError] = useState<string | null>(null);
+  const [loadingSampleId, setLoadingSampleId] = useState<"normal" | "pneumonia" | null>(null);
   const [pipelineFinishing, setPipelineFinishing] = useState(false);
   const [analysisErrorCode, setAnalysisErrorCode] = useState<AnalyzeErrorCode | null>(null);
   const [analysisRetryable, setAnalysisRetryable] = useState(false);
@@ -173,6 +195,31 @@ export function ImageUploader() {
     }
   };
 
+  const loadSampleScan = useCallback(
+    async (sample: (typeof SAMPLE_SCANS)[number]) => {
+      if (showPipelineLoader || loadingSampleId !== null) return;
+      setRejectError(null);
+      setAnalysisError(null);
+      setLoadingSampleId(sample.id);
+      try {
+        const res = await fetch(sample.path);
+        if (!res.ok) {
+          throw new Error(`Failed to fetch sample (${res.status})`);
+        }
+        const blob = await res.blob();
+        const file = new File([blob], sample.filename, { type: "image/jpeg" });
+        const url = URL.createObjectURL(file);
+        setImage(file, url);
+        warmBackend();
+      } catch {
+        setRejectError(t("upload.sample.error"));
+      } finally {
+        setLoadingSampleId(null);
+      }
+    },
+    [loadingSampleId, setAnalysisError, setImage, showPipelineLoader, t],
+  );
+
   const isDicom =
     imageFile &&
     (imageFile.name.toLowerCase().endsWith(".dcm") || imageFile.type === "application/dicom");
@@ -229,6 +276,41 @@ export function ImageUploader() {
           <p className="mt-2 text-sm text-muted-foreground">{t("upload.drop.note")}</p>
         </div>
       </motion.div>
+
+      <div className="rounded-xl border border-border/70 bg-muted/20 p-4">
+        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <Sparkles className="h-4 w-4 text-primary" aria-hidden />
+          <span>{t("upload.sample.title")}</span>
+        </div>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          {t("upload.sample.subtitle")}
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {SAMPLE_SCANS.map((sample) => {
+            const isLoading = loadingSampleId === sample.id;
+            return (
+              <Button
+                key={sample.id}
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid={sample.testId}
+                disabled={showPipelineLoader || loadingSampleId !== null}
+                onClick={() => loadSampleScan(sample)}
+              >
+                {isLoading ? (
+                  <>
+                    <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" aria-hidden />
+                    {t("upload.sample.loading")}
+                  </>
+                ) : (
+                  t(sample.labelKey)
+                )}
+              </Button>
+            );
+          })}
+        </div>
+      </div>
 
       {imageFile && (
         <div className="space-y-4 rounded-xl border bg-card p-4 shadow-sm">

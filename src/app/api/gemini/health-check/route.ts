@@ -1,56 +1,38 @@
 import { NextResponse } from "next/server";
+import {
+  BACKEND_GEMINI_PROBE_TIMEOUT_MS,
+  backendApiKey,
+  backendBaseUrl,
+  backendEndpoint,
+  fetchBackendWithTimeout,
+  parseJsonBody,
+} from "@/lib/backend-bff-server";
+import { extractClientIp, geminiProbeRateLimiter } from "@/lib/bff-security";
 
-/** Shorter than full analyze; matches backend short `generate_content` probe. */
-const GEMINI_PROBE_TIMEOUT_MS = 25_000;
-
-type JsonRecord = Record<string, unknown>;
-
-function backendBaseUrl(): string | null {
-  const base = process.env.BACKEND_API_BASE_URL?.trim();
-  if (!base) return null;
-  return base.replace(/\/$/, "");
-}
-
-function endpoint(base: string, path: string): string {
-  return `${base}${path}`;
-}
-
-function isRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GEMINI_PROBE_TIMEOUT_MS);
-  try {
-    return await fetch(url, {
-      ...init,
-      signal: controller.signal,
-      cache: "no-store",
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function parseJsonBody(res: Response): Promise<JsonRecord | null> {
-  const text = await res.text();
-  if (!text) return null;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
+export const maxDuration = 30;
 
 /**
  * Proxies `POST /api/v1/gemini/health-check` (multipart `gemini_api_key`) to the Python backend.
  * Does not log the key; forwards the same field name as analyze BYOK.
  */
 export async function POST(req: Request) {
+  const rateLimit = geminiProbeRateLimiter.check(extractClientIp(req));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Too many Gemini key checks. Please wait a moment and try again.",
+        error_code: "invalid_request",
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      },
+    );
+  }
+
   const base = backendBaseUrl();
-  const apiKey = process.env.BACKEND_API_KEY?.trim();
+  const apiKey = backendApiKey();
 
   if (!base) {
     return NextResponse.json(
@@ -71,11 +53,15 @@ export async function POST(req: Request) {
     const forward = new FormData();
     forward.append("gemini_api_key", geminiKey);
 
-    const res = await fetchWithTimeout(endpoint(base, "/api/v1/gemini/health-check"), {
-      method: "POST",
-      headers: apiKey ? { "X-API-Key": apiKey } : {},
-      body: forward,
-    });
+    const res = await fetchBackendWithTimeout(
+      backendEndpoint(base, "/api/v1/gemini/health-check"),
+      {
+        method: "POST",
+        headers: apiKey ? { "X-API-Key": apiKey } : {},
+        body: forward,
+      },
+      BACKEND_GEMINI_PROBE_TIMEOUT_MS,
+    );
 
     const payload = await parseJsonBody(res);
     if (!payload) {

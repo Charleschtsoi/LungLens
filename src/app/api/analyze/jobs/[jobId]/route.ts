@@ -5,17 +5,14 @@ import {
   backendBaseUrl,
   backendEndpoint,
   fetchBackendWithTimeout,
+  isRecord,
+  parseJsonBody,
 } from "@/lib/backend-bff-server";
 import { normalizeSuccessPayload } from "@/lib/analyze-bff-normalize";
+import { jobIdSchema } from "@/lib/bff-schemas";
 
 /** Hobby-safe: each poll is a short GET. */
 export const maxDuration = 10;
-
-type JsonRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
 
 export async function GET(
   _req: Request,
@@ -23,7 +20,7 @@ export async function GET(
 ) {
   const base = backendBaseUrl();
   const apiKey = backendApiKey();
-  const { jobId } = await context.params;
+  const { jobId: rawJobId } = await context.params;
 
   if (!base) {
     return NextResponse.json(
@@ -37,16 +34,22 @@ export async function GET(
     );
   }
 
-  if (!jobId?.trim()) {
+  const parsedJobId = jobIdSchema.safeParse(rawJobId);
+  if (!parsedJobId.success) {
     return NextResponse.json(
-      { success: false, error: "Missing job id.", error_code: "invalid_request" },
+      {
+        success: false,
+        error: parsedJobId.error.issues[0]?.message ?? "Invalid job id.",
+        error_code: "invalid_request",
+      },
       { status: 400 },
     );
   }
+  const jobId = parsedJobId.data;
 
   try {
     const res = await fetchBackendWithTimeout(
-      backendEndpoint(base, `/api/v1/analyze/jobs/${encodeURIComponent(jobId.trim())}`),
+      backendEndpoint(base, `/api/v1/analyze/jobs/${encodeURIComponent(jobId)}`),
       {
         method: "GET",
         headers: apiKey ? { "X-API-Key": apiKey } : {},
@@ -54,17 +57,7 @@ export async function GET(
       BACKEND_JOB_POLL_TIMEOUT_MS,
     );
 
-    const text = await res.text();
-    let payload: JsonRecord | null = null;
-    if (text) {
-      try {
-        const parsed = JSON.parse(text) as unknown;
-        payload = isRecord(parsed) ? parsed : null;
-      } catch {
-        payload = null;
-      }
-    }
-
+    const payload = await parseJsonBody(res);
     if (!payload) {
       return NextResponse.json(
         {

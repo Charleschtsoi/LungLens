@@ -1,36 +1,39 @@
 import { NextResponse } from "next/server";
 import {
-  BACKEND_ANALYZE_TIMEOUT_MS,
+  BACKEND_DENSENET_TIMEOUT_MS,
   backendApiKey,
   backendBaseUrl,
   backendEndpoint,
   fetchBackendWithTimeout,
+  parseJsonBody,
 } from "@/lib/backend-bff-server";
+import {
+  analyzeRateLimiter,
+  extractClientIp,
+  validateUploadedImage,
+} from "@/lib/bff-security";
 
 export const maxDuration = 60;
 
-type JsonRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-async function parseJsonBody(res: Response): Promise<JsonRecord | null> {
-  const text = await res.text();
-  if (!text) return null;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Proxies multipart image to backend POST /predict.
- * Accept backend contract with FormData key `file`.
+ * Proxies multipart image to backend POST /predict/densenet.
+ * Accepts FormData key `file` (or `image`) and validates size/MIME/magic bytes.
  */
 export async function POST(req: Request) {
+  const rateLimit = analyzeRateLimiter.check(extractClientIp(req));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Too many prediction requests. Please wait a moment and try again.",
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      },
+    );
+  }
+
   const base = backendBaseUrl();
   const apiKey = backendApiKey();
 
@@ -55,6 +58,18 @@ export async function POST(req: Request) {
       );
     }
 
+    const imageCheck = await validateUploadedImage(image);
+    if (!imageCheck.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: imageCheck.error,
+          error_code: imageCheck.errorCode,
+        },
+        { status: imageCheck.status },
+      );
+    }
+
     const forward = new FormData();
     forward.append("file", image, image.name);
 
@@ -65,7 +80,7 @@ export async function POST(req: Request) {
         headers: apiKey ? { "X-API-Key": apiKey } : {},
         body: forward,
       },
-      BACKEND_ANALYZE_TIMEOUT_MS,
+      BACKEND_DENSENET_TIMEOUT_MS,
     );
 
     const payload = await parseJsonBody(res);
