@@ -1,16 +1,14 @@
 """LungLens FastAPI backend - Gemini health check and educational endpoints.
 
-Run locally: `uvicorn main:app --reload --port 8000`
+Run locally: `uvicorn main:app --reload --port 7861`
 """
 
 from __future__ import annotations
 
-import json
 import os
-import socket
 from typing import List
-from urllib import error, parse, request
 
+import httpx
 from fastapi import FastAPI, Form
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -18,11 +16,13 @@ from pydantic import BaseModel
 app = FastAPI(title="LungLens API")
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
-GEMINI_TIMEOUT_SECONDS = 25
+GEMINI_TIMEOUT_SECONDS = 25.0
 GEMINI_API_URL = (
     f"https://generativelanguage.googleapis.com/v1beta/models/"
     f"{GEMINI_MODEL}:generateContent"
 )
+
+
 class QuestionRequest(BaseModel):
     high_attention_findings: List[str]
 
@@ -55,15 +55,8 @@ class GeminiRequestError(Exception):
         self.status_code = status_code
 
 
-def _json_error(message: str, error_code: str, status_code: int) -> JSONResponse:
-    return JSONResponse(
-        {"error": message, "error_code": error_code},
-        status_code=status_code,
-    )
-
-
-def _gemini_request_payload(prompt: str, response_mime_type: str) -> bytes:
-    payload = {
+def _gemini_request_payload(prompt: str, response_mime_type: str) -> dict:
+    return {
         "contents": [
             {
                 "role": "user",
@@ -75,7 +68,6 @@ def _gemini_request_payload(prompt: str, response_mime_type: str) -> bytes:
             "responseMimeType": response_mime_type,
         },
     }
-    return json.dumps(payload).encode("utf-8")
 
 
 def _extract_gemini_text(payload: dict) -> str:
@@ -96,37 +88,54 @@ def _extract_gemini_text(payload: dict) -> str:
     raise GeminiRequestError("Gemini returned empty text.", "backend_unavailable", 502)
 
 
-def _call_gemini(api_key: str, prompt: str, response_mime_type: str = "text/plain") -> str:
-    url = f"{GEMINI_API_URL}?key={parse.quote(api_key)}"
-    req = request.Request(
-        url,
-        data=_gemini_request_payload(prompt, response_mime_type),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+async def _call_gemini(
+    api_key: str,
+    prompt: str,
+    response_mime_type: str = "text/plain",
+) -> str:
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
     try:
-        with request.urlopen(req, timeout=GEMINI_TIMEOUT_SECONDS) as response:
-            body = response.read().decode("utf-8")
-    except error.HTTPError as exc:
-        try:
-            error_body = exc.read().decode("utf-8")
-            parsed = json.loads(error_body)
-            message = parsed.get("error", {}).get("message") or "Gemini request failed."
-        except Exception:
-            message = "Gemini request failed."
-        if exc.code in (400, 401, 403):
-            raise GeminiRequestError(message, "invalid_api_key", exc.code) from exc
-        raise GeminiRequestError(message, "backend_unavailable", exc.code) from exc
-    except socket.timeout as exc:
+        async with httpx.AsyncClient(timeout=GEMINI_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                GEMINI_API_URL,
+                json=_gemini_request_payload(prompt, response_mime_type),
+                headers=headers,
+            )
+    except httpx.TimeoutException as exc:
         raise GeminiRequestError("Gemini request timed out.", "timeout", 504) from exc
-    except Exception as exc:
+    except httpx.HTTPError as exc:
         raise GeminiRequestError("Network error contacting Gemini.", "network_error", 502) from exc
 
+    if response.status_code >= 400:
+        try:
+            parsed_error = response.json()
+            message = (
+                parsed_error.get("error", {}).get("message")
+                if isinstance(parsed_error, dict)
+                else None
+            ) or "Gemini request failed."
+        except Exception:
+            message = "Gemini request failed."
+        if response.status_code in (400, 401, 403):
+            raise GeminiRequestError(message, "invalid_api_key", response.status_code)
+        raise GeminiRequestError(message, "backend_unavailable", response.status_code)
+
     try:
-        parsed = json.loads(body)
-    except json.JSONDecodeError as exc:
+        parsed = response.json()
+    except ValueError as exc:
         raise GeminiRequestError("Gemini returned invalid JSON.", "backend_unavailable", 502) from exc
+
+    if not isinstance(parsed, dict):
+        raise GeminiRequestError("Gemini returned unexpected JSON shape.", "backend_unavailable", 502)
     return _extract_gemini_text(parsed)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "service": "lunglens-sample-backend"}
 
 
 @app.post("/api/v1/gemini/health-check")
@@ -136,7 +145,7 @@ async def gemini_health_check(gemini_api_key: str = Form(default="")):
         return {"ok": True, "skipped": True}
 
     try:
-        _call_gemini(
+        await _call_gemini(
             api_key,
             "Reply with OK only.",
             response_mime_type="text/plain",

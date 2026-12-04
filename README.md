@@ -1,90 +1,118 @@
 # LungLens
 
-LungLens is a chest X-ray education companion built with Next.js. It helps users understand imaging terms, view attention overlays, and prepare better questions for clinicians.
+[![CI](https://github.com/Charleschtsoi/LungLens/actions/workflows/ci.yml/badge.svg)](https://github.com/Charleschtsoi/LungLens/actions/workflows/ci.yml)
+![Next.js 15.5](https://img.shields.io/badge/Next.js-15.5-000000?logo=nextdotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-06B6D4?logo=tailwindcss&logoColor=white)
+![Vitest](https://img.shields.io/badge/Vitest-3.x-6E9F18?logo=vitest&logoColor=white)
+![Playwright](https://img.shields.io/badge/Playwright-E2E-2EAD33?logo=playwright&logoColor=white)
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-Important: this project is educational and research-oriented. It is not a medical diagnostic tool.
+**LungLens** is an educational chest X-ray companion built with **Next.js 15.5 (App Router)**. It helps patients and learners understand chest X-ray terminology, inspect AI attention heatmaps (Grad-CAM), review multi-model provenance, and prepare informed questions for their clinicians.
 
-## Repositories and live URLs
+> **Important:** LungLens is strictly for educational and research purposes. It is **not** a medical diagnostic device and does not replace a licensed clinician or radiologist.
+
+---
+
+## Live Links & Repositories
 
 | Role | GitHub | Live |
 |------|--------|------|
-| **Frontend (this repo)** | [github.com/Charleschtsoi/LungLens](https://github.com/Charleschtsoi/LungLens) (`main`) | [lung-lens-five.vercel.app](https://lung-lens-five.vercel.app) |
-| **Backend (ML API)** | [github.com/Charleschtsoi/lunglens-backend](https://github.com/Charleschtsoi/lunglens-backend) (`main`) | [charleschtsoi-lunglens-backend.hf.space](https://charleschtsoi-lunglens-backend.hf.space) |
-| **HF Space admin** | — | [huggingface.co/spaces/Charleschtsoi/lunglens-backend](https://huggingface.co/spaces/Charleschtsoi/lunglens-backend) |
+| **Frontend (Next.js 15.5 BFF)** | [Charleschtsoi/LungLens](https://github.com/Charleschtsoi/LungLens) (`main`) | [lung-lens-five.vercel.app](https://lung-lens-five.vercel.app) |
+| **Backend (Multi-Model ML API)** | [Charleschtsoi/lunglens-backend](https://github.com/Charleschtsoi/lunglens-backend) (`main`) | [charleschtsoi-lunglens-backend.hf.space](https://charleschtsoi-lunglens-backend.hf.space) |
+| **HF Space Admin** | — | [huggingface.co/spaces/Charleschtsoi/lunglens-backend](https://huggingface.co/spaces/Charleschtsoi/lunglens-backend) |
 
-Production flow: browser → Vercel BFF → Hugging Face backend. See [`PRODUCTION_DEPLOY.md`](PRODUCTION_DEPLOY.md) for env vars and smoke tests.
+The `backend/` folder in this repository is a lightweight FastAPI sample (health check, Gemini BYOK probe, and educational questions). Full multi-model chest X-ray inference lives in [`Charleschtsoi/lunglens-backend`](https://github.com/Charleschtsoi/lunglens-backend).
 
-The `backend/` folder in **this** repo is a lightweight sample (Gemini + questions only). Full chest X-ray inference lives in **lunglens-backend**.
+---
 
-## Teammate Quick Run (5-10 minutes)
+## UI Preview
 
-1. Install dependencies: `npm install`
-2. Copy env template: `cp .env.example .env.local`
-3. Set `BACKEND_API_BASE_URL` and `BACKEND_API_KEY` for the ML backend.
-4. Run `npm run dev`.
-5. Open [http://localhost:3000](http://localhost:3000), upload a chest image, and confirm the backend-backed results page renders.
+| Results Dashboard & Attention Overlay | Clinical Questionnaire | AI Clinical Advisor |
+|---|---|---|
+| ![Results Dashboard](public/result-page-ui.jpeg) | ![Clinical Questionnaire](public/clinical-questionnaire-ui.png) | ![AI Clinical Advisor](public/ai-clinical-advisor-ui.png) |
 
-## What This App Does
+---
 
-- Guides users through doctor-review + disclaimer-aware upload flow.
-- Runs analysis through async job routes (`POST /api/analyze/jobs` + polling) so each Vercel function stays under Hobby time limits while HF runs full inference.
-- Shows educational results:
-  - original image,
-  - AI attention overlay,
-  - anatomy guide,
-  - primary finding explanations,
-  - suggested doctor questions.
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    U[Browser Client<br/>Next.js 15.5 React UI] -->|1. Warm-up GET /api/health| BFF
+    U -->|2. Upload / 1-Click Sample<br/>POST /api/analyze/jobs| BFF[Next.js BFF Route Handlers<br/>Rate Limit + Magic Bytes + Zod]
+    U -->|3. Poll GET /api/analyze/jobs/:id| BFF
+    U -->|4. Insights POST /api/generate-questions| BFF
+
+    BFF -->|X-API-Key<br/>Async Job Submit & Poll| HF[FastAPI ML Backend<br/>Hugging Face Space]
+
+    subgraph Pipeline [6-Model Ensemble]
+        M1[Model 1: ResNet-50]
+        M2[Model 2: ResNet-152V2]
+        M3[Model 3: DenseNet-121 + Grad-CAM]
+        M4[Model 4: Swin-T]
+        M5[Model 5: DenseNet-121 H5]
+        M6[Model 6: Tabular COPD NN]
+    end
+
+    HF --> Pipeline
+    HF -->|Optional BYOK<br/>x-goog-api-key header| G[Gemini API]
+```
+
+- **BFF + Async Polling**: Keeps `BACKEND_API_KEY` server-only, validates uploads (magic bytes, MIME, ≤ 10 MB) and JSON payloads (Zod), enforces per-IP sliding-window rate limits, and avoids Vercel Hobby serverless timeouts during 6-model CPU inference.
+- **Provenance Transparency**: Every section on `/results` displays whether it came from a live neural `model`, `rule`, `llm`, or `static` educational source.
+- **Trilingual i18n**: Full support for English (`en`), Traditional Chinese (`zh-Hant`), and Simplified Chinese (`zh-Hans`).
+
+Read the full deep dive in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/BACKEND_MODELS.md`](docs/BACKEND_MODELS.md), and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
+---
+
+## Try the 1-Click Sample Demo
+
+No chest X-ray image on hand?
+
+1. Open `/upload` (locally at [http://localhost:3000/upload](http://localhost:3000/upload) or live at [lung-lens-five.vercel.app/upload](https://lung-lens-five.vercel.app/upload)).
+2. Complete Step 1 (Doctor review gate) and Step 2 (Educational notice acknowledgment).
+3. In Step 3, under **Try a synthetic sample scan**, click either:
+   - **Normal PA sample** (`public/samples/sample-normal-cxr.jpg`)
+   - **Pneumonia-pattern sample** (`public/samples/sample-pneumonia-cxr.jpg`)
+4. Click **Analyze Image** to walk through the full async job pipeline and results dashboard.
+
+Both sample images are lightweight (~55 KB, 640px), synthetic, de-identified PA chest X-rays created solely for demonstration and testing.
+
+---
 
 ## Tech Stack
 
-- Frontend: Next.js 14 (App Router), TypeScript, Tailwind CSS
-- State: Zustand
-- UI: Radix primitives + reusable UI components
-- Upload: react-dropzone
-- Charts: Recharts
-- Integration:
-  - Upload path: `src/lib/api.ts` → `src/app/api/analyze/jobs` (submit + poll)
-  - Backend warm-up: `GET /api/health` (BFF proxy to HF `/health`)
-  - Gemini key probe: `src/app/api/gemini/health-check/route.ts`
+- **Framework**: Next.js 15.5 (App Router), React 18, TypeScript 5.6
+- **Styling & UI**: Tailwind CSS 3.4, Radix UI primitives, Framer Motion, Lucide icons, Recharts
+- **State & Validation**: Zustand 5, Zod, `react-dropzone`, `jspdf`
+- **Testing & CI**: Vitest 3 (unit tests), Playwright (E2E tests), GitHub Actions CI
+- **Backend Sample**: FastAPI, Pydantic, `httpx` (async HTTP client)
 
-## Local Setup (Detailed)
+---
+
+## Quick Start
 
 ### Prerequisites
 
-- Node.js 20+ recommended
-- npm 10+
-- Optional (for local backend sample): Python 3.10+
+- Node.js 20+ and npm 10+
+- Optional (for local sample backend): Python 3.10+
 
-### 1) Install dependencies
+### 1. Install & configure
 
 ```bash
 npm install
-```
-
-### 2) Configure environment
-
-```bash
 cp .env.example .env.local
 ```
 
-Set values in `.env.local`:
+Set server-only backend variables in `.env.local`:
 
-- `NEXT_PUBLIC_API_URL`
-  - Used only for silent warm-up ping (`${NEXT_PUBLIC_API_URL}/health`).
-- `BACKEND_API_BASE_URL` (server-only)
-  - Backend root — must match your uvicorn port (often `http://127.0.0.1:7861`, not 8000)
-  - Production BFF forwards to:
-    - `${BACKEND_API_BASE_URL}/api/v1/analyze/jobs` (submit + poll; primary path)
-    - `${BACKEND_API_BASE_URL}/api/v1/gemini/health-check` (BYOK; proxied as `POST /api/gemini/health-check`)
-    - `${BACKEND_API_BASE_URL}/api/v1/generate-questions`
-    - `${BACKEND_API_BASE_URL}/predict/densenet` (if used)
-  - Local full backend: clone [lunglens-backend](https://github.com/Charleschtsoi/lunglens-backend), run on port `7861`, or point at the HF URL above.
-- `BACKEND_API_KEY` (server-only)
-  - Sent by Next.js API routes as `X-API-Key`.
+```env
+BACKEND_API_BASE_URL=https://charleschtsoi-lunglens-backend.hf.space
+BACKEND_API_KEY=<your-backend-api-key>
+```
 
-Never store secrets in `NEXT_PUBLIC_*` vars.
-
-### 3) Run frontend
+### 2. Run the development server
 
 ```bash
 npm run dev
@@ -92,168 +120,57 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-### 4) Production sanity check
-
-```bash
-npm run build
-```
-
-## Local Backend Sample (optional but useful)
-
-This repo includes a lightweight FastAPI sample under `backend/` for doctor-question endpoint testing and local wiring checks.
+### 3. Optional: Run the lightweight local FastAPI sample
 
 ```bash
 cd backend
-python -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 7861
 ```
 
-Then set:
+Then set `BACKEND_API_BASE_URL=http://127.0.0.1:7861` in `.env.local` and restart `npm run dev`.
 
-- `BACKEND_API_BASE_URL=http://127.0.0.1:7861`
-- restart Next dev server if already running.
+---
 
-## Pipeline Architecture
-
-API fields: `model1`, `model2`, `model3`, `clinical_risk`, `model4`, `model4_swint`, `model5_densenet`, `copd_screening`.
-
-Model stages:
-
-1. **Model 1 (ResNet-50)** — visual X-ray: 3-class (Normal / Pneumonia-Bacteria / Pneumonia-Virus)
-2. **Model 2 (ResNet-152V2, Edward)** — visual X-ray in the pipeline card (`model6_vision_h5`; legacy H5_MODEL2 naming)
-3. **Model 6 (Chronic Lung Risk / COPD)** — clinical questionnaire: tabular neural network (`model6` or `copd_screening`); shown under **Clinical Patient Assessment**, not in the visual X-ray list
-4. **Gate**: `early_stop` or `continue`
-5. **Model 3 (DenseNet-121)** — visual X-ray: `COVID-19` / `Normal` / `Pneumonia` (+ optional Grad-CAM)
-6. **Model 4 (Swin-T)** — visual X-ray: `model4_swint`
-7. **Model 5 (DenseNet-121 H5)** — visual X-ray: `model5_densenet`
-8. **clinical_risk**: rule-based questionnaire severity (separate from Model 6 COPD score)
-9. **model4**: report synthesis
-
-Primary `predictions` dictionary is now expected to use:
-
-- `Pneumonia`
-- `Lung Opacity`
-- `COVID-19`
-
-See [`docs/BACKEND_MODELS.md`](docs/BACKEND_MODELS.md) for detailed payload contracts.
-
-## Manual Test Checklist
-
-### A) Real backend test
-
-Use:
-
-- valid `BACKEND_API_BASE_URL` and `BACKEND_API_KEY`
-
-Steps:
-
-1. Repeat upload flow
-2. Open browser devtools -> Network
-3. Confirm browser calls Next routes (not HF directly):
-   - `POST /api/analyze/jobs` then `GET /api/analyze/jobs/{job_id}` until `complete`
-   - `POST /api/generate-questions`
-4. Verify findings section:
-   - explanations for `Pneumonia`, `Lung Opacity`, `COVID-19`
-   - provenance badge aligns with backend source metadata
-   - text: "These findings are generated directly from the AI models' primary classifications."
-
-### B) Error handling test
-
-1. Stop backend.
-2. Upload an image
-3. Confirm user-facing error is graceful and app does not crash.
-
-### C) i18n smoke test
-
-1. Switch language in UI
-2. Verify findings titles/descriptions and provenance messages render in selected locale.
-
-## Developer Quality Checks (before opening PR)
-
-Run:
+## Testing & Quality Checks
 
 ```bash
-npx tsc --noEmit
+# TypeScript type-check
+npm run typecheck
+
+# ESLint
 npm run lint
-npm run build
+
+# Vitest unit tests (BFF normalization, findings, provenance, security & Zod schemas)
+npm test
+
+# Watch mode during development
+npm run test:watch
+
+# Playwright E2E test (upload flow -> 1-click sample -> mocked async polling -> /results)
+npm run test:e2e
+
+# Python sample backend syntax check
+python3 -m py_compile backend/main.py
+
+# Production build (Vercel-compatible)
+VERCEL=1 npm run build
 ```
 
-Optional:
+---
 
-```bash
-npm audit --audit-level=high
-```
+## Deployment
 
-Note: current audit may report high-severity advisories tied to Next.js/eslint-config-next major upgrade path; track separately if not upgrading framework in the same PR.
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for complete setup instructions covering:
+- **Vercel** (primary production host, Hobby-safe async polling)
+- **Hugging Face Spaces** (`Charleschtsoi/lunglens-backend`)
+- **Cloudflare Workers** (`@opennextjs/cloudflare`, `npm run build:cloudflare` / `npm run deploy:cloudflare`)
+- **Local vs. Production env switching** and `curl` smoke tests
 
-## Key Files to Know
+---
 
-```text
-src/app/results/page.tsx                 # Results orchestration and provenance summaries
-src/components/results/FindingsCard.tsx  # Findings UI + provenance notice
-src/lib/constants.ts                     # Finding labels and English explanations
-src/lib/i18n.ts                          # Localized copy
-src/lib/provenance-ui.ts                 # Badge normalization and provenance mapping
-src/app/api/analyze/jobs/route.ts        # Async job submit (Hobby-safe)
-src/app/api/analyze/jobs/[jobId]/route.ts # Job status polling
-src/lib/analyze-bff-normalize.ts         # Backend response normalization
-src/lib/high-attention-findings.ts       # Mapping to doctor-question triggers
-src/types/index.ts                       # Shared API/types contract
-docs/BACKEND_MODELS.md                   # Backend payload expectations
-```
+## License & Disclaimer
 
-## Backend connectivity (network errors)
-
-`Network error contacting backend API` from the Next BFF means `fetch` to `BACKEND_API_BASE_URL` failed (connection refused, wrong host/port, timeout)—not a bad JSON schema.
-
-| Check | Action |
-|--------|--------|
-| Port | `BACKEND_API_BASE_URL` must match uvicorn (e.g. `http://127.0.0.1:7861`) |
-| API key | `BACKEND_API_KEY` = backend `API_KEY` when `REQUIRE_API_KEY=true` |
-| Backend running | `uvicorn main:app --host 0.0.0.0 --port 7861` (restart after backend code changes) |
-| CORS | Backend `ALLOWED_ORIGINS` includes `http://localhost:3000` |
-
-**API slots (current backend):** `model2` = Edward ResNet vision (`input_type: "vision"`); `model6` = COPD tabular (`input_type: "tabular"` after questionnaire). BFF maps legacy `model6_vision_h5` / tabular `model2` when present.
-
-**Insights:** `POST /api/generate-questions` returns `educational_insights[]` (not `suggested_questions`). UI section: “Health information for your scan”.
-
-## Deployment Notes
-
-- **Production frontend:** [Vercel](https://lung-lens-five.vercel.app) — repo `Charleschtsoi/LungLens`, branch `main`, build `npm run build`
-- **Production backend:** [Hugging Face Space](https://charleschtsoi-lunglens-backend.hf.space) — repo `Charleschtsoi/lunglens-backend`; push with `git push hf main:main`
-- **Vercel env (required):** `BACKEND_API_BASE_URL`, `BACKEND_API_KEY` (must match HF `API_KEY`)
-- Analyze uses **async jobs + polling** (works on Vercel Hobby; first run may take 1–2 minutes)
-- Optional alt host: **Cloudflare Workers** (OpenNext) — see below
-
-### Cloudflare Workers (OpenNext)
-
-Cloudflare’s auto-migrate installs `@opennextjs/cloudflare@latest`, which **requires Next.js 15.5+** and breaks this repo on **Next 14.2.35**. Use the pinned adapter already in `package.json`:
-
-| Setting | Value |
-|--------|--------|
-| Build command | `npm run build:cloudflare` |
-| Deploy (CLI) | `npm run deploy:cloudflare` |
-| Adapter | `@opennextjs/cloudflare@1.15.1` (supports Next `14.2.35`) |
-
-**Worker secrets / vars** (Dashboard → Workers → lunglens → Settings → Variables):
-
-- `BACKEND_API_BASE_URL` — your ML API root (HTTPS)
-- `BACKEND_API_KEY` — server API key
-- `NEXT_PUBLIC_API_URL` — optional warm-up health URL
-
-The log line `WARN Failed to set up cache for your project` is expected when R2 is not enabled; caching uses the default in-memory config in `open-next.config.ts` until you add an R2 bucket binding.
-
-Local Workers preview: `cp .dev.vars.example .dev.vars` then `npm run preview:cloudflare`.
-
-## License
-
-- MIT, see [LICENSE](LICENSE)
-- Copyright (c) 2026 Chung Him TSOI
-
-## Safety Disclaimer
-
-- Educational/research use only
-- Not a substitute for medical diagnosis
-- Always consult a qualified healthcare professional
+- Licensed under the **MIT License** — see [`LICENSE`](LICENSE) (Copyright © 2026 Chung Him TSOI).
+- **Medical Disclaimer**: Educational and research use only. Not a substitute for professional medical advice, diagnosis, or treatment.

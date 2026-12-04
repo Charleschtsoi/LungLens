@@ -5,18 +5,35 @@ import {
   backendBaseUrl,
   backendEndpoint,
   fetchBackendWithTimeout,
+  parseJsonBody,
 } from "@/lib/backend-bff-server";
+import { validateOptionalQuestionnaireField } from "@/lib/bff-schemas";
+import {
+  analyzeRateLimiter,
+  extractClientIp,
+  validateUploadedImage,
+} from "@/lib/bff-security";
 
 /** Hobby-safe: only submits job; inference runs on HF in background. */
 export const maxDuration = 15;
 
-type JsonRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 export async function POST(req: Request) {
+  const rateLimit = analyzeRateLimiter.check(extractClientIp(req));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Too many analysis requests. Please wait a moment and try again.",
+        error_code: "invalid_request",
+        retryable: true,
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      },
+    );
+  }
+
   const base = backendBaseUrl();
   const apiKey = backendApiKey();
 
@@ -49,11 +66,36 @@ export async function POST(req: Request) {
       );
     }
 
+    const imageCheck = await validateUploadedImage(image);
+    if (!imageCheck.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: imageCheck.error,
+          error_code: imageCheck.errorCode,
+          retryable: false,
+        },
+        { status: imageCheck.status },
+      );
+    }
+
+    const questionnaireCheck = validateOptionalQuestionnaireField(questionnaire);
+    if (!questionnaireCheck.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: questionnaireCheck.error,
+          error_code: "invalid_request",
+          retryable: false,
+        },
+        { status: 400 },
+      );
+    }
+
     const forward = new FormData();
     forward.append("image", image, image.name);
-    const questionnaireRaw = typeof questionnaire === "string" ? questionnaire : null;
-    if (questionnaireRaw?.trim()) {
-      forward.append("questionnaire", questionnaireRaw);
+    if (questionnaireCheck.serialized) {
+      forward.append("questionnaire", questionnaireCheck.serialized);
     }
     const geminiKey = incoming.get("gemini_api_key");
     if (typeof geminiKey === "string" && geminiKey.trim()) {
@@ -70,17 +112,7 @@ export async function POST(req: Request) {
       BACKEND_JOB_SUBMIT_TIMEOUT_MS,
     );
 
-    const text = await res.text();
-    let payload: JsonRecord | null = null;
-    if (text) {
-      try {
-        const parsed = JSON.parse(text) as unknown;
-        payload = isRecord(parsed) ? parsed : null;
-      } catch {
-        payload = null;
-      }
-    }
-
+    const payload = await parseJsonBody(res);
     if (!payload) {
       return NextResponse.json(
         {

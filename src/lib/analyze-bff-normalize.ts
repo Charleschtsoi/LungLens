@@ -273,7 +273,11 @@ function normalizeWarningsArray(raw: unknown): unknown[] {
   });
 }
 
-function normalizePredictions(payload: JsonRecord): JsonRecord {
+function normalizePredictions(
+  payload: JsonRecord,
+  coercedM1?: JsonRecord,
+  coercedM2Vision?: JsonRecord,
+): JsonRecord {
   const existing = payload.predictions;
   const normalized: JsonRecord = {};
   for (const finding of FINDING_LABELS) normalized[finding] = 0;
@@ -285,14 +289,14 @@ function normalizePredictions(payload: JsonRecord): JsonRecord {
     return normalized;
   }
 
-  const m1 = firstRecord(payload.model1, payload.stage1);
+  const m1 = coercedM1 ?? firstRecord(payload.model1, payload.stage1);
   const m1Label = m1?.label;
   const m1Confidence = score(m1?.confidence);
 
   const s1Finding = labelToFindingLabel(m1Label);
   if (s1Finding) normalized[s1Finding] = Math.max(score(normalized[s1Finding]), m1Confidence);
 
-  const m2Vision = firstRecord(payload.model2, payload.model6_vision_h5);
+  const m2Vision = coercedM2Vision ?? firstRecord(payload.model2, payload.model6_vision_h5);
   if (m2Vision && m2Vision.input_type !== "tabular") {
     const m2Label =
       (typeof m2Vision.label === "string" ? m2Vision.label : undefined) ??
@@ -455,9 +459,6 @@ function normalizeGradcam(payload: JsonRecord, predictions: JsonRecord): JsonRec
 
 export function normalizeSuccessPayload(payload: JsonRecord): JsonRecord | null {
   const root = unwrapAnalyzeRoot(payload);
-  const predictions = normalizePredictions(root);
-  const gradcam = normalizeGradcam(root, predictions);
-  if (!gradcam) return null;
 
   const m1 = normalizeModel1ProbabilityKeys(resolveModelRecord(root, "model1", "stage1"));
   const model6Tabular = resolveModel6TabularRecord(root);
@@ -466,6 +467,10 @@ export function normalizeSuccessPayload(payload: JsonRecord): JsonRecord | null 
   if (m2Vision) {
     m2Vision = { ...m2Vision, input_type: "vision" };
   }
+
+  const predictions = normalizePredictions(root, m1, m2Vision);
+  const gradcam = normalizeGradcam(root, predictions);
+  if (!gradcam) return null;
   const m4SwintRaw = pickModelRecord(root, "model4_swint", "model4_swint");
   const m4Swint = m4SwintRaw ? coerceStageRecord(m4SwintRaw) : undefined;
   const m5DenseNetRaw = pickModelRecord(root, "model5_densenet", "model5_densenet");
